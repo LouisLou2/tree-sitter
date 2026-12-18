@@ -2985,6 +2985,26 @@ static TSQueryError ts_query__parse_pattern(
 
   QueryStep repeat_step;
   QueryStep *step;
+
+  // If a `+`-quantified pattern can already skip past all of its steps,
+  // treat it as `*`. Otherwise, the inner skip would point at the newly
+  // appended `repeat_step` and form an `alternative_index` cycle.
+  if (quantifier == TSQuantifierOneOrMore && self->steps.size > starting_step_index) {
+    uint32_t step_index = starting_step_index;
+    step = array_get(&self->steps, step_index);
+    while (
+      step->alternative_index != NONE &&
+      step->alternative_index > step_index &&
+      step->alternative_index < self->steps.size
+    ) {
+      step_index = step->alternative_index;
+      step = array_get(&self->steps, step_index);
+    }
+    if (step->alternative_index == self->steps.size) {
+      quantifier = TSQuantifierZeroOrMore;
+    }
+  }
+
   switch (quantifier) {
     case TSQuantifierOneOrMore:
       repeat_step = query_step__new(WILDCARD_SYMBOL, depth, false);
