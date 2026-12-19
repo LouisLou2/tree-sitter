@@ -5694,6 +5694,120 @@ fn test_query_quantified_captures() {
 }
 
 #[test]
+fn test_query_one_or_more_over_nullable_patterns() {
+    allocations::record(|| {
+        let rust = get_language("rust");
+        let nullable_plus_patterns = [
+            r#"["."?]+"#,
+            r#"("."?)+"#,
+            r"[(identifier)?]+",
+            r"((identifier)? @a)+",
+            r"((identifier)* (identifier)?)+",
+            r#"[(identifier) (";")?]+"#,
+            r#"(("."?)+)?"#,
+            r#"(("."?)+)*"#,
+            r#"(("."?)+)+"#,
+            r#"(block ((line_comment)?)+)"#,
+            r#"(block ((line_comment)?)+ .)"#,
+            r#"(field_expression ("."?)+)"#,
+            r#"(field_expression ("."?)+ .)"#,
+        ];
+
+        for pattern in nullable_plus_patterns {
+            assert!(
+                Query::new(&rust, pattern).is_ok(),
+                "expected pattern to compile: {pattern}"
+            );
+        }
+
+        // Outer capture quantifier should reflect that `+` over a nullable group is `*`.
+        let q = Query::new(&rust, "((identifier)?)+ @a").unwrap();
+        let a_index = q.capture_index_for_name("a").unwrap();
+        assert_eq!(
+            q.capture_quantifiers(0)[a_index as usize],
+            CaptureQuantifier::ZeroOrMore
+        );
+
+        // Runtime matching for nullable `+` should match `*` identically.
+        let c = get_language("c");
+        let c_code = indoc! {"
+            void f() {}
+            void g() {
+                // a
+                // b
+            }
+        "};
+        let mut parser = Parser::new();
+        parser.set_language(&c).unwrap();
+        let tree = parser.parse(c_code, None).unwrap();
+
+        let equivalents = [
+            ("((comment)? @comment)+", "((comment)? @comment)*"),
+            ("[(comment)?]+ @comment", "[(comment)?]* @comment"),
+            (
+                "(compound_statement ((comment)? @c)+)",
+                "(compound_statement ((comment)? @c)*)",
+            ),
+            (
+                "(compound_statement ((comment)?)+ @c)",
+                "(compound_statement ((comment)?)* @c)",
+            ),
+        ];
+
+        for (plus_pattern, star_pattern) in equivalents {
+            let plus_query = Query::new(&c, plus_pattern).unwrap();
+            let star_query = Query::new(&c, star_pattern).unwrap();
+
+            let mut plus_cursor = QueryCursor::new();
+            let mut star_cursor = QueryCursor::new();
+            let plus_captures = collect_captures(
+                plus_cursor.captures(&plus_query, tree.root_node(), c_code.as_bytes()),
+                &plus_query,
+                c_code,
+            );
+            let star_captures = collect_captures(
+                star_cursor.captures(&star_query, tree.root_node(), c_code.as_bytes()),
+                &star_query,
+                c_code,
+            );
+            assert_eq!(
+                plus_captures, star_captures,
+                "expected `{plus_pattern}` to match identically to `{star_pattern}`"
+            );
+            assert!(
+                !plus_captures.is_empty(),
+                "expected `{plus_pattern}` to produce captures on sample input"
+            );
+        }
+
+        // Empty block still matches `(compound_statement ((comment)? @c)+)` with no captures,
+        // and the block with two comments captures both.
+        let block_query = Query::new(&c, "(compound_statement ((comment)? @c)+)").unwrap();
+        let c_index = block_query.capture_index_for_name("c").unwrap();
+        assert_eq!(
+            block_query.capture_quantifiers(0)[c_index as usize],
+            CaptureQuantifier::ZeroOrMore
+        );
+        assert_query_matches(
+            &c,
+            &block_query,
+            c_code,
+            &[(0, vec![]), (0, vec![("c", "// a"), ("c", "// b")])],
+        );
+
+        // Non-nullable patterns containing optional parts retain their `+` semantics.
+        let js = get_language("javascript");
+        let non_nullable = Query::new(&js, r#"(array (","? (number) @num)+)"#).unwrap();
+        assert_query_matches(
+            &js,
+            &non_nullable,
+            "var a = [1, 2, 3]",
+            &[(0, vec![("num", "1"), ("num", "2"), ("num", "3")])],
+        );
+    });
+}
+
+#[test]
 fn test_query_max_start_depth() {
     struct Row {
         description: &'static str,
